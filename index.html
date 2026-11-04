@@ -3827,7 +3827,12 @@ function calcMonthStats(year, month) {
       y = dt.getFullYear(); m = dt.getMonth();
     }
     if (y !== year || m !== month) return;
-    if (isTransfer(r) || isCollectReceivable(r) || isInterest(r) || isAdjustment(r)) return;
+    if (isTransfer(r) || isCollectReceivable(r)) return;
+    if (isInterest(r) || isPositiveAdjustment(r)) {
+      income += toMOP(r.amount, r.currency);
+      return;
+    }
+    if (isAdjustment(r)) return;
     if (isSavings(r)) { savings += toMOP(r.amount, r.currency); return; }
     if (isExcludeConsumption(r)) return;
     if (isAdvance(r)) {
@@ -4352,13 +4357,17 @@ function isSavings(r) {
 function isCollectReceivable(r) {
   return !!(r && (r.isCollectReceivable || r.category === '收回應收'));
 }
-/** 日息／利息：只進戶口流水，不計入收入 */
+/** 日息／利息：進戶口流水，並計入月／年「收入」（所有 + 數） */
 function isInterest(r) {
   return !!(r && (r.isInterest || r.category === '利息收入'));
 }
-/** 戶口餘額調整：只影響戶口，不計入收入／支出 */
+/** 戶口餘額調整：正數（增加）計入收入；負數僅影響戶口、不計支出 */
 function isAdjustment(r) {
   return !!(r && (r.isAdjustment || r.category === '戶口調整'));
+}
+/** 戶口調整正數（增加餘額）→ 計入收入 */
+function isPositiveAdjustment(r) {
+  return isAdjustment(r) && r.type === 'income' && (Number(r.amount) || 0) > 0;
 }
 /** 不計入消費支出／收入的特殊紀錄 */
 function isNonOperating(r) {
@@ -5313,7 +5322,12 @@ function getMonthTotals(year, month) {
   const prefix = `${year}-${String(month + 1).padStart(2, '0')}`;
   records.forEach(r => {
     if (!r.date || !String(r.date).startsWith(prefix)) return;
-    if (isTransfer(r) || isCollectReceivable(r) || isInterest(r) || isAdjustment(r)) return;
+    if (isTransfer(r) || isCollectReceivable(r)) return;
+    if (isInterest(r) || isPositiveAdjustment(r)) {
+      income += toMOP(r.amount, r.currency);
+      return;
+    }
+    if (isAdjustment(r)) return;
     if (isSavings(r)) { savings += toMOP(r.amount, r.currency); return; }
     if (isExcludeConsumption(r)) return;
     if (isAdvance(r)) {
@@ -5508,7 +5522,14 @@ function computeMonthSummary(list) {
   const arr = list || getMonthRecords();
   for (let i = 0; i < arr.length; i++) {
     const r = arr[i];
-    if (isTransfer(r) || isCollectReceivable(r) || isInterest(r) || isAdjustment(r)) continue;
+    if (isTransfer(r) || isCollectReceivable(r)) continue;
+    // 利息、戶口調整正數 → 計入收入
+    if (isInterest(r) || isPositiveAdjustment(r)) {
+      income += toMOP(r.amount, r.currency);
+      continue;
+    }
+    // 戶口調整負數：不計入收入／支出
+    if (isAdjustment(r)) continue;
     if (isSavings(r)) {
       savings += toMOP(r.amount, r.currency);
       continue;
@@ -5640,7 +5661,9 @@ function getSummaryDetailRecords(kind) {
   const list = [];
   getMonthRecords().forEach(r => {
     if (kind === 'income') {
-      if (isInterest(r)) return; // 利息不計入月結餘收入
+      // 收入明細：一般收入 + 利息 + 戶口調整正數
+      if (isInterest(r) || isPositiveAdjustment(r)) { list.push(r); return; }
+      if (isAdjustment(r)) return;
       if (r.type === 'income' && !isTransfer(r) && !isCollectReceivable(r)) list.push(r);
       return;
     }
@@ -6020,8 +6043,17 @@ function refreshDayGroup(dateStr) {
   const dayRecs = hideInterestInMonthly ? dayRecsAll.filter(r => !isInterest(r)) : dayRecsAll;
   let dayIncome = 0, dayExpense = 0, daySavings = 0, interestCount = 0;
   dayRecsAll.forEach(r => {
-    if (isInterest(r)) { interestCount++; return; }
-    if (isTransfer(r) || isCollectReceivable(r) || isAdjustment(r)) return;
+    if (isInterest(r)) {
+      interestCount++;
+      dayIncome += toMOP(r.amount, r.currency);
+      return;
+    }
+    if (isTransfer(r) || isCollectReceivable(r)) return;
+    if (isPositiveAdjustment(r)) {
+      dayIncome += toMOP(r.amount, r.currency);
+      return;
+    }
+    if (isAdjustment(r)) return;
     if (isSavings(r)) { daySavings += toMOP(r.amount, r.currency); return; }
     if (isAdvance(r)) {
       const selfAmt = toMOP(r.selfAmount != null ? r.selfAmount : 0, r.currency);
@@ -6120,8 +6152,15 @@ function renderMonthRecords() {
   dates.forEach((date, idx) => {
     const dayRecs = byDate[date] || [];
     let dayIncome = 0, dayExpense = 0, daySavings = 0;
-    dayRecs.forEach(r => {
-      if (isTransfer(r) || isCollectReceivable(r) || isInterest(r) || isAdjustment(r)) return;
+    // 日統計用 listAll（含被隱藏的利息），確保收入含所有 + 數
+    const dayRecsForStats = listAll.filter(r => String(r.date || '').slice(0, 10) === date);
+    dayRecsForStats.forEach(r => {
+      if (isTransfer(r) || isCollectReceivable(r)) return;
+      if (isInterest(r) || isPositiveAdjustment(r)) {
+        dayIncome += toMOP(r.amount, r.currency);
+        return;
+      }
+      if (isAdjustment(r)) return;
       if (isSavings(r)) { daySavings += toMOP(r.amount, r.currency); return; }
       if (isAdvance(r)) {
         const selfAmt = toMOP(r.selfAmount != null ? r.selfAmount : 0, r.currency);
@@ -6386,8 +6425,14 @@ function renderYearly() {
   // 實際支出：一般支出（非刷卡）+ 還款；結餘用此計算
   const monthsActual = Array(12).fill(0);
   yearRecs.forEach(r => {
-    if (isTransfer(r) || isCollectReceivable(r) || isInterest(r) || isAdjustment(r)) return;
+    if (isTransfer(r) || isCollectReceivable(r)) return;
     const m = new Date(r.date).getMonth();
+    if (isInterest(r) || isPositiveAdjustment(r)) {
+      const amt = toMOP(r.amount, r.currency);
+      income += amt; monthsInc[m] += amt;
+      return;
+    }
+    if (isAdjustment(r)) return;
     if (isSavings(r)) {
       const amt = toMOP(r.amount, r.currency);
       savings += amt; monthsSav[m] += amt;
@@ -9486,11 +9531,15 @@ function recordTypeLabelForExport(r) {
 function recordExpenseFlagsForExport(r) {
   if (!r) return { consumption: '否', actual: '否', note: '' };
   // 收入、轉帳、收回、利息、存錢、戶口調整：皆不計支出
-  if (r.type === 'income' || isInterest(r)) return { consumption: '否', actual: '否', note: '收入／利息不計支出' };
+  if (r.type === 'income' || isInterest(r)) return { consumption: '否', actual: '否', note: '收入／利息計入收入、不計支出' };
   if (isTransfer(r) && !isCollectReceivable(r)) return { consumption: '否', actual: '否', note: '內部轉帳不計支出' };
   if (isCollectReceivable(r)) return { consumption: '否', actual: '否', note: '收回應收不計支出' };
   if (isSavings(r)) return { consumption: '否', actual: '否', note: '存錢不計消費／實際支出（只影響結餘）' };
-  if (isAdjustment(r)) return { consumption: '否', actual: '否', note: '戶口調整不計支出' };
+  if (isAdjustment(r)) {
+    return isPositiveAdjustment(r)
+      ? { consumption: '否', actual: '否', note: '戶口調整正數計入收入、不計支出' }
+      : { consumption: '否', actual: '否', note: '戶口調整負數不計收入／支出' };
+  }
 
   // 信用卡還款：不計消費支出，計入實際支出
   if (isRepayment(r)) {
@@ -9620,10 +9669,10 @@ function exportRecordsCSV() {
     }
     if (isTransfer(r) && !isCollectReceivable(r)) flags.push('內部轉帳');
     if (isCollectReceivable(r)) flags.push('收回應收');
-    if (isInterest(r)) flags.push('利息(不計收入)');
+    if (isInterest(r)) flags.push('利息(計入收入)');
     if (isSavings(r)) flags.push('存錢(不計消費)');
     if (isExcludeConsumption(r)) flags.push('不計消費');
-    if (isAdjustment(r)) flags.push('戶口調整');
+    if (isAdjustment(r)) flags.push(isPositiveAdjustment(r) ? '戶口調整(計入收入)' : '戶口調整(不計支出)');
     if (isRepayment(r)) flags.push('信用卡還款');
     if (isCreditCardPurchase(r)) flags.push('刷卡消費');
     if (r.tags && r.tags.length) flags.push('標籤:' + r.tags.join('/'));
