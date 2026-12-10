@@ -6519,17 +6519,20 @@ function renderYearly() {
   const listEl = $('#yearly-months-list');
   let rows = '';
   let sumInc = 0, sumExp = 0, sumSav = 0, sumActual = 0, sumDeposit = 0, sumPrivate = 0;
-  const MONTHLY_SAVE_BASE = 10000; // 每月存款基準
+  const MONTHLY_SAVE_BASE = 10000; // 每月固定存款目標
   for (let m = 0; m < 12; m++) {
     if (!monthsInc[m] && !monthsExp[m] && !monthsSav[m] && !monthsActual[m]) continue;
-    // 現金流結餘＝收入 − 實際支出 − 存錢（實際支出＝非刷卡支出＋還款）；表上不顯示存錢欄
+    // 現金流結餘＝收入 − 實際支出 − 存錢
     const bal = monthsInc[m] - monthsActual[m] - monthsSav[m];
-    const deposit = bal + MONTHLY_SAVE_BASE; // 存款 = 結餘 + 10000
-    // 私人存款：存款 − 10000（即結餘）僅在為正數時顯示
-    const privateDep = deposit - MONTHLY_SAVE_BASE;
+    // 可用於存款的金額＝收入 − 實際支出（不含「存錢」分類）
+    const available = monthsInc[m] - monthsActual[m];
+    // 存款：目標 10000；不夠則以餘額為存款，超過仍只計 10000
+    const deposit = Math.min(MONTHLY_SAVE_BASE, Math.max(0, available));
+    // 私人存款：超出 10000 目標的部分（僅正數時顯示）
+    const privateDep = available - MONTHLY_SAVE_BASE;
     const showPrivate = privateDep > 0;
     const balCls = bal > 0 ? 'positive' : bal < 0 ? 'negative' : '';
-    const depCls = deposit > 0 ? 'inc' : deposit < 0 ? 'exp' : '';
+    const depCls = deposit > 0 ? 'inc' : '';
     sumInc += monthsInc[m];
     sumExp += monthsExp[m];
     sumSav += monthsSav[m];
@@ -6553,7 +6556,7 @@ function renderYearly() {
   } else {
     const totalBal = sumInc - sumActual - sumSav;
     const totalBalCls = totalBal > 0 ? 'positive' : totalBal < 0 ? 'negative' : '';
-    const totalDepCls = sumDeposit > 0 ? 'inc' : sumDeposit < 0 ? 'exp' : '';
+    const totalDepCls = sumDeposit > 0 ? 'inc' : '';
     const totalPrivateCell = sumPrivate > 0
       ? `<td class="inc">${formatMoney(sumPrivate)}</td>`
       : `<td class="account-meta">—</td>`;
@@ -7817,7 +7820,6 @@ function handleRecordSubmit(e) {
     closeModal();
     toast(oldAdv ? '已更新代墊' : '已新增代墊', 'ok');
     _pendingExpandDate = expandDate;
-    // 對齊月份（若目前在依賴月份的頁面會用到）
     if (expandDate && expandDate.length >= 7) {
       const [yy, mm] = expandDate.split('-').map(Number);
       if (yy) currentYear = yy;
