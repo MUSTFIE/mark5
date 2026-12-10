@@ -1870,7 +1870,7 @@ form { padding: 16px 20px 24px; }
  <div class="summary-cards summary-stackable">
  <div class="card income"><div class="label">年度收入</div><div class="value" id="year-income">MOP 0</div></div>
  <div class="card expense"><div class="label">年度消費支出</div><div class="value" id="year-expense">MOP 0</div></div>
- <div class="card balance summary-bottom"><div class="label">年度結餘</div><div class="value" id="year-balance">MOP 0</div></div>
+ <div class="card balance summary-bottom"><div class="label">年度現金流結餘</div><div class="value" id="year-balance">MOP 0</div></div>
  </div>
  <section class="records-section">
  <h3>各月明細</h3>
@@ -6473,7 +6473,7 @@ function renderYearly() {
   });
   $('#year-income').textContent = money('MOP', income);
   $('#year-expense').textContent = money('MOP', consumption);
-  // 年度結餘：收入 − 實際支出 − 存錢（與各月明細一致）
+  // 年度現金流結餘：收入 − 實際支出 − 存錢（與各月明細一致）
   const yearActual = monthsActual.reduce((s, v) => s + v, 0);
   $('#year-balance').textContent = money('MOP', income - yearActual - savings);
 
@@ -6518,13 +6518,16 @@ function renderYearly() {
 
   const listEl = $('#yearly-months-list');
   let rows = '';
-  let sumInc = 0, sumExp = 0, sumSav = 0, sumActual = 0, sumDeposit = 0;
+  let sumInc = 0, sumExp = 0, sumSav = 0, sumActual = 0, sumDeposit = 0, sumPrivate = 0;
   const MONTHLY_SAVE_BASE = 10000; // 每月存款基準
   for (let m = 0; m < 12; m++) {
     if (!monthsInc[m] && !monthsExp[m] && !monthsSav[m] && !monthsActual[m]) continue;
-    // 結餘＝收入 − 實際支出 − 存錢（實際支出＝非刷卡支出＋還款）；表上不顯示存錢欄
+    // 現金流結餘＝收入 − 實際支出 − 存錢（實際支出＝非刷卡支出＋還款）；表上不顯示存錢欄
     const bal = monthsInc[m] - monthsActual[m] - monthsSav[m];
     const deposit = bal + MONTHLY_SAVE_BASE; // 存款 = 結餘 + 10000
+    // 私人存款：存款 − 10000（即結餘）僅在為正數時顯示
+    const privateDep = deposit - MONTHLY_SAVE_BASE;
+    const showPrivate = privateDep > 0;
     const balCls = bal > 0 ? 'positive' : bal < 0 ? 'negative' : '';
     const depCls = deposit > 0 ? 'inc' : deposit < 0 ? 'exp' : '';
     sumInc += monthsInc[m];
@@ -6532,12 +6535,17 @@ function renderYearly() {
     sumSav += monthsSav[m];
     sumActual += monthsActual[m];
     sumDeposit += deposit;
+    if (showPrivate) sumPrivate += privateDep;
+    const privateCell = showPrivate
+      ? `<td class="inc">${formatMoney(privateDep)}</td>`
+      : `<td class="account-meta">—</td>`;
     rows += `<tr>
       <td><span class="month-full">${currentYear}年${m + 1}月</span><span class="month-short">${m + 1}月</span></td>
       <td class="inc">＋${formatMoney(monthsInc[m])}</td>
       <td class="exp">−${formatMoney(monthsExp[m])}</td>
       <td class="bal ${balCls}">${formatMoney(bal)}</td>
       <td class="${depCls}">${formatMoney(deposit)}</td>
+      ${privateCell}
     </tr>`;
   }
   if (!rows) {
@@ -6546,15 +6554,19 @@ function renderYearly() {
     const totalBal = sumInc - sumActual - sumSav;
     const totalBalCls = totalBal > 0 ? 'positive' : totalBal < 0 ? 'negative' : '';
     const totalDepCls = sumDeposit > 0 ? 'inc' : sumDeposit < 0 ? 'exp' : '';
+    const totalPrivateCell = sumPrivate > 0
+      ? `<td class="inc">${formatMoney(sumPrivate)}</td>`
+      : `<td class="account-meta">—</td>`;
     rows += `<tr class="month-table-total">
       <td>總計</td>
       <td class="inc">＋${formatMoney(sumInc)}</td>
       <td class="exp">−${formatMoney(sumExp)}</td>
       <td class="bal ${totalBalCls}">${formatMoney(totalBal)}</td>
       <td class="${totalDepCls}">${formatMoney(sumDeposit)}</td>
+      ${totalPrivateCell}
     </tr>`;
     listEl.innerHTML = `<div class="table-wrap"><table class="month-table">
-      <thead><tr><th>月份</th><th>收入</th><th>消費支出</th><th>結餘</th><th>存款</th></tr></thead>
+      <thead><tr><th>月份</th><th>收入</th><th>消費支出</th><th>現金流結餘</th><th>存款</th><th>私人存款</th></tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
   }
@@ -7805,13 +7817,14 @@ function handleRecordSubmit(e) {
     closeModal();
     toast(oldAdv ? '已更新代墊' : '已新增代墊', 'ok');
     _pendingExpandDate = expandDate;
-    // 對齊月份並回到本月紀錄
+    // 對齊月份（若目前在依賴月份的頁面會用到）
     if (expandDate && expandDate.length >= 7) {
       const [yy, mm] = expandDate.split('-').map(Number);
       if (yy) currentYear = yy;
       if (mm) currentMonth = mm - 1;
     }
-    switchPage('monthly');
+    // 新增／編輯後留在當前頁，不強制跳回記帳頁
+    switchPage(currentPage || 'monthly');
     return;
   }
 
@@ -7902,7 +7915,8 @@ function handleRecordSubmit(e) {
     if (yy) currentYear = yy;
     if (mm) currentMonth = mm - 1;
   }
-  switchPage('monthly');
+  // 新增／編輯後留在當前頁，不強制跳回記帳頁
+  switchPage(currentPage || 'monthly');
 }
 
 function deleteRecord(id) {
