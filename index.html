@@ -6518,29 +6518,40 @@ function renderYearly() {
 
   const listEl = $('#yearly-months-list');
   let rows = '';
-  let sumInc = 0, sumExp = 0, sumSav = 0, sumActual = 0, sumDeposit = 0, sumPrivate = 0;
+  let sumInc = 0, sumExp = 0, sumSav = 0, sumActual = 0, sumDeposit = 0;
   const MONTHLY_SAVE_BASE = 10000; // 每月固定存款目標
+  // 私人存款池：跨月自動累積／動用，無需新增戶口
+  // 夠 10000 → 超額進池；不夠 → 從池補足（池不夠則能補多少算多少）
+  let privatePool = 0;
   for (let m = 0; m < 12; m++) {
     if (!monthsInc[m] && !monthsExp[m] && !monthsSav[m] && !monthsActual[m]) continue;
     // 現金流結餘＝收入 − 實際支出 − 存錢
     const bal = monthsInc[m] - monthsActual[m] - monthsSav[m];
-    // 可用於存款的金額＝收入 − 實際支出（不含「存錢」分類）
+    // 本月可用於達標的金額（未扣「存錢」分類）
     const available = monthsInc[m] - monthsActual[m];
-    // 存款：目標 10000；不夠則以餘額為存款，超過仍只計 10000
-    const deposit = Math.min(MONTHLY_SAVE_BASE, Math.max(0, available));
-    // 私人存款：超出 10000 目標的部分（僅正數時顯示）
-    const privateDep = available - MONTHLY_SAVE_BASE;
-    const showPrivate = privateDep > 0;
+    let deposit = 0;
+    if (available >= MONTHLY_SAVE_BASE) {
+      // 達標：固定存 10000，多餘進入私人存款池
+      deposit = MONTHLY_SAVE_BASE;
+      privatePool += (available - MONTHLY_SAVE_BASE);
+    } else {
+      // 不足：本月能出的 + 從私人存款池補
+      const fromMonth = Math.max(0, available);
+      const shortfall = MONTHLY_SAVE_BASE - fromMonth;
+      const fromPool = Math.min(shortfall, Math.max(0, privatePool));
+      privatePool -= fromPool;
+      deposit = fromMonth + fromPool;
+    }
     const balCls = bal > 0 ? 'positive' : bal < 0 ? 'negative' : '';
     const depCls = deposit > 0 ? 'inc' : '';
+    const poolCls = privatePool > 0 ? 'inc' : privatePool < 0 ? 'exp' : '';
     sumInc += monthsInc[m];
     sumExp += monthsExp[m];
     sumSav += monthsSav[m];
     sumActual += monthsActual[m];
     sumDeposit += deposit;
-    if (showPrivate) sumPrivate += privateDep;
-    const privateCell = showPrivate
-      ? `<td class="inc">${formatMoney(privateDep)}</td>`
+    const privateCell = privatePool > 0
+      ? `<td class="${poolCls}">${formatMoney(privatePool)}</td>`
       : `<td class="account-meta">—</td>`;
     rows += `<tr>
       <td><span class="month-full">${currentYear}年${m + 1}月</span><span class="month-short">${m + 1}月</span></td>
@@ -6557,8 +6568,8 @@ function renderYearly() {
     const totalBal = sumInc - sumActual - sumSav;
     const totalBalCls = totalBal > 0 ? 'positive' : totalBal < 0 ? 'negative' : '';
     const totalDepCls = sumDeposit > 0 ? 'inc' : '';
-    const totalPrivateCell = sumPrivate > 0
-      ? `<td class="inc">${formatMoney(sumPrivate)}</td>`
+    const totalPrivateCell = privatePool > 0
+      ? `<td class="inc">${formatMoney(privatePool)}</td>`
       : `<td class="account-meta">—</td>`;
     rows += `<tr class="month-table-total">
       <td>總計</td>
@@ -7896,9 +7907,13 @@ function handleRecordSubmit(e) {
   if (category === '戶口調整') record.isAdjustment = true;
 
   if (old) reverseRecordEffect(old);
+  // 編輯存錢：先從舊年月扣減項扣回
+  if (old && isSavings(old)) applySavingsToLiability(old, -1);
   applyRecordEffect(record);
   const idx = records.findIndex(r => r.id === record.id);
   if (idx >= 0) records[idx] = record; else records.push(record);
+  // 新增／更新存錢：加入新年月扣減項
+  if (isSavings(record)) applySavingsToLiability(record, 1);
   // 清理本機既有紀錄中的 undefined 欄位
   records = stripUndefined(records);
   if (typeof invalidateMonthRecCache === 'function') invalidateMonthRecCache();
@@ -7934,6 +7949,8 @@ function deleteRecord(id) {
         if (!acc.skippedInterestIds.includes(rec.id)) acc.skippedInterestIds.push(rec.id);
       }
     }
+    // 刪除存錢時，同步從對應年月扣減項扣回
+    if (isSavings(rec)) applySavingsToLiability(rec, -1);
   }
   records = records.filter(r => r.id !== id);
   if (typeof invalidateMonthRecCache === 'function') invalidateMonthRecCache();
@@ -8394,6 +8411,68 @@ function saveBudgetFromUI() {
 
 
 // ========== 存錢 ==========
+
+/** 存錢自動扣減項：依年月命名，例如「2026年12月存款」 */
+function savingsLiabilityName(dateStr) {
+  const ym = String(dateStr || '').slice(0, 7);
+  const parts = ym.split('-');
+  if (parts.length < 2) {
+    const now = new Date();
+    return `${now.getFullYear()}年${now.getMonth() + 1}月存款`;
+  }
+  const y = parts[0];
+  const m = Number(parts[1]) || 1;
+  return `${y}年${m}月存款`;
+}
+function savingsLiabilityId(dateStr) {
+  const ym = String(dateStr || '').slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(ym)) return 'liab_sav_' + ym;
+  const now = new Date();
+  return 'liab_sav_' + `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+function ensureSavingsLiability(dateStr) {
+  const id = savingsLiabilityId(dateStr);
+  const name = savingsLiabilityName(dateStr);
+  let l = liabilities.find(x => x.id === id || x.name === name);
+  if (!l) {
+    l = {
+      id,
+      name,
+      balances: { MOP: 0, HKD: 0, CNY: 0 },
+      note: '存錢自動產生',
+      isSavingsLiability: true
+    };
+    liabilities.push(l);
+  } else {
+    if (l.id !== id) l.id = id;
+    if (l.name !== name) l.name = name;
+    if (!l.balances) l.balances = { MOP: 0, HKD: 0, CNY: 0 };
+    l.isSavingsLiability = true;
+  }
+  return l;
+}
+/** sign: +1 加入存錢金額到扣減項；-1 從扣減項扣回 */
+function applySavingsToLiability(rec, sign) {
+  if (!rec || !isSavings(rec)) return null;
+  const s = sign == null ? 1 : sign;
+  const l = ensureSavingsLiability(rec.date);
+  const cur = rec.currency || 'MOP';
+  if (!['MOP', 'HKD', 'CNY'].includes(cur)) return l;
+  if (!l.balances) l.balances = { MOP: 0, HKD: 0, CNY: 0 };
+  const amt = (Number(rec.amount) || 0) * s;
+  l.balances[cur] = Math.round(((Number(l.balances[cur]) || 0) + amt) * 100) / 100;
+  const allZero = ['MOP', 'HKD', 'CNY'].every(c => Math.abs(Number(l.balances[c]) || 0) < 0.005);
+  if (allZero && l.isSavingsLiability) {
+    liabilities = liabilities.filter(x => x.id !== l.id);
+    saveLiabilitiesLocal();
+    queueLiabilityRemove(l.id);
+    return null;
+  }
+  saveLiabilitiesLocal();
+  queueLiabilityUpsert(l);
+  return l;
+}
+
 function openSavingsModal() {
   if (!accounts.length) { alert('請先新增戶口'); return; }
   const form = $('#savings-form');
@@ -8449,8 +8528,10 @@ function handleSavingsSubmit(e) {
   records.push(rec);
   saveRecordsLocal();
   queueRecordUpsert(rec);
+  // 存錢時自動加入／累加當月扣減項（名稱：YYYY年M月存款）
+  applySavingsToLiability(rec, 1);
   closeSavingsModal();
-  toast('已記錄存錢', 'ok');
+  toast('已記錄存錢，並加入扣減項', 'ok');
   switchPage(currentPage);
 }
 
